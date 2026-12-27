@@ -57,6 +57,12 @@ def save():
     DB_FILE.write_text(json.dumps(db, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+# Цены, изменённые командами, важнее тех, что в настройках выше
+for key, value in db.setdefault("prices", {}).items():
+    GOODS[key]["stars"] = value
+CARS = db.setdefault("cars", {k: list(v) for k, v in CARS.items()})
+
+
 def load_token() -> str:
     token = os.getenv("BOT_TOKEN")
     if not token:
@@ -141,10 +147,83 @@ async def amount_button(call: CallbackQuery, state: FSMContext):
 @dp.callback_query(F.data.startswith("car:"))
 async def car(call: CallbackQuery, state: FSMContext):
     await call.answer()
-    name, stars = CARS[call.data.split(":")[1]]
+    found = CARS.get(call.data.split(":")[1])
+    if not found:
+        await call.message.answer("Этой машины больше нет, нажмите /start")
+        return
+    name, stars = found
     await state.update_data(item=f"Авто: {name}", stars=stars)
     await state.set_state(Buy.nick)
     await call.message.answer(f"К оплате: {stars} ⭐\nНапишите ваш ник в игре и сервер:")
+
+
+PRICE_HELP = (
+    "<b>Как менять цены:</b>\n"
+    "/donat 2 — звёзд за 1 донат\n"
+    "/virt 15 — звёзд за 100 000 вирт\n"
+    "/car 700 BMW M5 — добавить машину или изменить цену\n"
+    "/delcar BMW M5 — убрать машину")
+
+
+def find_car(name: str):
+    return next((c for c, v in CARS.items() if v[0].lower() == name.lower()), None)
+
+
+def to_price(text: str):
+    ok = text.isdecimal() and len(text) <= 6 and 0 < int(text) <= 100_000
+    return int(text) if ok else None
+
+
+@dp.message(Command("prices"))
+async def prices(message: Message):
+    if not is_admin(message.from_user):
+        return
+    cars = "\n".join(f"🚗 {escape(n)} — {p} ⭐" for n, p in CARS.values())
+    await message.answer(
+        f"💎 1 донат — {GOODS['donate']['stars']} ⭐\n"
+        f"💵 100 000 вирт — {GOODS['virts']['stars']} ⭐\n{cars}\n\n{PRICE_HELP}")
+
+
+@dp.message(Command("donat", "virt"))
+async def set_price(message: Message, command: CommandObject):
+    if not is_admin(message.from_user):
+        return
+    price = to_price((command.args or "").strip())
+    if price is None:
+        await message.answer(PRICE_HELP)
+        return
+    key = "donate" if command.command == "donat" else "virts"
+    GOODS[key]["stars"] = db["prices"][key] = price
+    save()
+    await message.answer("✅ Цена изменена. Проверить: /prices")
+
+
+@dp.message(Command("car"))
+async def set_car(message: Message, command: CommandObject):
+    if not is_admin(message.from_user):
+        return
+    parts = (command.args or "").split(maxsplit=1)
+    price = to_price(parts[0]) if len(parts) == 2 else None
+    if price is None:
+        await message.answer(PRICE_HELP)
+        return
+    name = parts[1].strip()[:40]
+    CARS[find_car(name) or uuid.uuid4().hex[:8]] = [name, price]
+    save()
+    await message.answer("✅ Машина сохранена. Проверить: /prices")
+
+
+@dp.message(Command("delcar"))
+async def del_car(message: Message, command: CommandObject):
+    if not is_admin(message.from_user):
+        return
+    code = find_car((command.args or "").strip())
+    if code is None:
+        await message.answer("Такой машины нет. Список: /prices")
+        return
+    del CARS[code]
+    save()
+    await message.answer("✅ Машина убрана.")
 
 
 @dp.message(Command("paysupport"))
